@@ -28,3 +28,17 @@ func TestUnavailableModelIsDistinguishedFromBadRequest(t *testing.T) {
 		t.Error("an interrupted request marked the model as unavailable")
 	}
 }
+
+func TestExhaustedCreditsAreNotABadRequest(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}`))
+	}))
+	defer server.Close()
+	_, err := (&Client{BaseURL: server.URL}).Complete(t.Context(), []Message{{Role: "user", Content: "?"}}, false)
+	if unavailable, limited := Unavailable(err); !unavailable || !limited || requests != 1 {
+		t.Errorf("unavailable=%v limited=%v requests=%d err=%v", unavailable, limited, requests, err)
+	}
+}

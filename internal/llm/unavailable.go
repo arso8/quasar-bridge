@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 )
 
 // UnavailableError marks a request that the model never answered: a transport
@@ -25,11 +26,20 @@ func Unavailable(err error) (unavailable, rateLimited bool) {
 
 // A malformed request says nothing about the availability of the model.
 func unavailableStatus(status int, err error) error {
+	if status == http.StatusBadRequest && creditsExhausted(err) {
+		return &UnavailableError{Err: err, RateLimited: true}
+	}
 	switch status {
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		return err
 	}
 	return &UnavailableError{Err: err, RateLimited: status == http.StatusTooManyRequests}
+}
+
+// Anthropic reports an empty prepaid balance as a plain 400.
+func creditsExhausted(err error) bool {
+	failure, ok := errors.AsType[*HTTPError](err)
+	return ok && strings.Contains(strings.ToLower(failure.Body), "credit balance is too low")
 }
 
 func unavailableUnlessCanceled(err error) error {
