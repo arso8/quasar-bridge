@@ -429,6 +429,8 @@ func scopeRoomEntities(text string, entities []Entity) ([]Entity, bool) {
 	case "во всей квартире", "по всей квартире", "во всём доме", "во всем доме", "по всему дому", "во всех комнатах", "везде":
 		return entities, true
 	}
+	// "везде, кроме спальни" excludes the room instead of selecting it.
+	text, _, except := strings.Cut(text, "кроме")
 	var stems []string
 	for _, e := range entities {
 		for _, word := range strings.FieldsFunc(strings.ToLower(e.Area), func(r rune) bool { return !unicode.IsLetter(r) }) {
@@ -452,7 +454,7 @@ func scopeRoomEntities(text string, entities []Entity) ([]Entity, bool) {
 		}
 	}
 	if len(stems) == 0 {
-		return entities, false
+		return entities, except
 	}
 	var out []Entity
 	for _, e := range entities {

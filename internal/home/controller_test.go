@@ -306,6 +306,8 @@ func TestRoomScopeMatchesInflectedShortRoomNames(t *testing.T) {
 		"Включи вентилятор на кухне":              {"fan.kitchen"},
 		"Проветри кухню":                          {"fan.kitchen"},
 		"Включи вентилятор в кабинете и на кухне": {"fan.kitchen", "fan.office"},
+		"Выключи вентиляторы везде, кроме кухни":  {"fan.kitchen", "fan.office", "fan.bedroom"},
+		"Выключи всё в кабинете, кроме лампы":     {"fan.office"},
 	} {
 		var got []string
 		for _, e := range scopeEntities(text, entities) {
