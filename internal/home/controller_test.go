@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -61,6 +62,8 @@ func TestHomeClarificationPrefersTheNewRoom(t *testing.T) {
 				t.Error("previous room captured a new explicit room", args)
 			}
 			return json.Marshal(map[string]any{"exposed_to": map[string]any{"conversation": true}})
+		case "ha_get_state":
+			return json.Marshal(map[string]any{"data": map[string]any{"states": map[string]any{}}})
 		default:
 			t.Fatalf("read-only followup called %q", name)
 			return nil, nil
@@ -94,6 +97,8 @@ func TestExplicitRoomsOverridePreviousRoom(t *testing.T) {
 			return json.Marshal(map[string]any{"entities": []Entity{}, "has_more": false})
 		case "ha_get_entity_exposure":
 			return json.Marshal(map[string]any{"exposed_to": map[string]any{"conversation": true}})
+		case "ha_get_state":
+			return json.Marshal(map[string]any{"data": map[string]any{"states": map[string]any{}}})
 		default:
 			t.Fatalf("unexpected tool %q", name)
 			return nil, nil
@@ -135,6 +140,8 @@ func TestInventoryQuestionDoesNotInheritPreviousRoom(t *testing.T) {
 				}, "has_more": false})
 			case "ha_get_entity_exposure":
 				return json.Marshal(map[string]any{"exposed_to": map[string]any{"conversation": true}})
+			case "ha_get_state":
+				return json.Marshal(map[string]any{"data": map[string]any{"states": map[string]any{}}})
 			default:
 				t.Fatalf("unexpected tool %q", name)
 				return nil, nil
@@ -502,6 +509,46 @@ func TestHomeAnswerReadsDecimalsAsNumbers(t *testing.T) {
 	} {
 		if got := spokenAnswer(tc.answer, entities); got != tc.want {
 			t.Errorf("spokenAnswer(%q)=%q want %q", tc.answer, got, tc.want)
+		}
+	}
+}
+
+func TestModelSeesCurrentLevels(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		var inventory string
+		c := Controller{Domains: []string{"light"}, Tools: toolFunc(func(_ context.Context, name string, args map[string]any) (jsontext.Value, error) {
+			switch name {
+			case "ha_get_skill_guide":
+				return jsontext.Value(`{"success":true}`), nil
+			case "ha_search":
+				return json.Marshal(map[string]any{"entities": []Entity{
+					{ID: "light.on", Name: "Лампа", State: "on"}, {ID: "cover.blind", Name: "Штора", State: "open"},
+					{ID: "light.off", Name: "Бра", State: "off"}, {ID: "light.lost", Name: "Люстра", State: "unavailable"},
+				}})
+			case "ha_get_entity_exposure":
+				return jsontext.Value(`{"exposed_to":{"conversation":true}}`), nil
+			case "ha_get_state":
+				if ids := args["entity_id"]; !reflect.DeepEqual(ids, []string{"light.on", "cover.blind", "light.off"}) {
+					t.Errorf("requested %v", ids)
+				}
+				if broken {
+					return nil, errors.New("offline")
+				}
+				return jsontext.Value(`{"data":{"states":{"light.on":{"attributes":{"brightness":110,"entity_picture":"secret"}},"light.off":{"attributes":{"brightness":null}},"cover.blind":{"attributes":{"current_position":0}}}}}`), nil
+			default:
+				t.Fatalf("unexpected tool %q", name)
+				return nil, nil
+			}
+		}), Planner: plannerFunc(func(_ context.Context, messages []llm.Message, _ bool) (string, error) {
+			inventory = messages[len(messages)-1].Content
+			return "43 процента.", nil
+		})}
+		if _, err := c.Handle(t.Context(), "Какая яркость лампы"); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(inventory, `"brightness_pct":43`) == broken || strings.Contains(inventory, `"position":0`) == broken ||
+			strings.Count(inventory, "brightness_pct") > 1 || strings.Contains(inventory, "secret") {
+			t.Errorf("broken=%v inventory: %s", broken, inventory)
 		}
 	}
 }

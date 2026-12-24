@@ -166,6 +166,16 @@ func (f *fixture) home(w http.ResponseWriter, r *http.Request) {
 			f.light = "on"
 			value = map[string]bool{"success": true}
 		case "ha_get_state":
+			// The inventory read passes a list; the check after an action passes one ID.
+			if ids, batch := rpc.Params.Arguments["entity_id"].([]any); batch {
+				if len(ids) != 1 || ids[0] != "light.office" {
+					f.fail(w, "wrong state targets")
+					return
+				}
+				f.counts.HomeReads++
+				value = map[string]any{"data": map[string]any{"states": map[string]any{"light.office": map[string]any{"state": f.light, "attributes": map[string]any{}}}}}
+				break
+			}
 			if rpc.Params.Arguments["entity_id"] != "light.office" {
 				f.fail(w, "wrong state target")
 				return
