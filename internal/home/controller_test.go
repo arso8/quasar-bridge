@@ -599,3 +599,64 @@ func TestPreviousDeviceTypeYieldsToANamedDevice(t *testing.T) {
 		}
 	}
 }
+
+func TestDialogueContextFollowsTheLatestDevice(t *testing.T) {
+	home := []Entity{
+		{ID: "fan.kitchen", Name: "Вытяжка", State: "off", Area: "Кухня"}, {ID: "light.kitchen", Name: "Люстра", State: "on", Area: "Кухня"},
+		{ID: "light.disc", Name: "Блинчики", State: "on", Area: "Спальня"}, {ID: "light.wall", Name: "Бра Стол", State: "on", Area: "Спальня"},
+		{ID: "vacuum.robot", Name: "Робот", State: "docked", Area: "Прихожая"},
+	}
+	for _, tc := range []struct {
+		turns, want, not []string
+	}{
+		{[]string{"Какие вытяжки ты видишь", "Какая яркость у блинчиков в спальне", "А на кухне?"}, []string{"light.kitchen"}, []string{"fan.", "light.disc"}},
+		{[]string{"Какие вытяжки ты видишь", "Что делает робот", "А сейчас?"}, []string{"vacuum.robot"}, []string{"fan.", "light."}},
+		{[]string{"Включи люстру на кухне", "Какая яркость у бра Стол"}, []string{"light.wall"}, nil},
+		{[]string{"Включи люстру на кухне", "Где сейчас включён свет"}, []string{"light.kitchen", "light.disc"}, []string{"fan."}},
+		{[]string{"Горит ли свет на кухне", "Выключи люстру"}, []string{"light.kitchen"}, []string{"light.disc"}},
+		{[]string{"Горит ли свет в спальне", "Выключи бра на кухне"}, []string{"light.kitchen"}, []string{"light.wall"}},
+	} {
+		var inventory string
+		c := Controller{Tools: toolFunc(func(_ context.Context, name string, args map[string]any) (jsontext.Value, error) {
+			switch name {
+			case "ha_get_skill_guide":
+				return jsontext.Value(`{"success":true}`), nil
+			case "ha_search":
+				out := []Entity{}
+				for _, e := range home {
+					if entityDomain(e) == args["domain_filter"] {
+						out = append(out, e)
+					}
+				}
+				return json.Marshal(map[string]any{"entities": out})
+			case "ha_get_entity_exposure":
+				return jsontext.Value(`{"exposed_to":{"conversation":true}}`), nil
+			case "ha_get_state":
+				return jsontext.Value(`{"data":{"states":{}}}`), nil
+			default:
+				t.Fatalf("unexpected tool %q", name)
+				return nil, nil
+			}
+		}), Planner: plannerFunc(func(_ context.Context, messages []llm.Message, _ bool) (string, error) {
+			inventory = messages[len(messages)-1].Content
+			return `{"answer":"Хорошо.","actions":[]}`, nil
+		})}
+		var history []llm.Message
+		for _, text := range tc.turns {
+			if _, err := c.HandleDialogue(t.Context(), text, history); err != nil {
+				t.Fatal(text, err)
+			}
+			history = append(history, llm.Message{Role: "user", Content: text}, llm.Message{Role: "assistant", Content: "Хорошо."})
+		}
+		for _, id := range tc.want {
+			if !strings.Contains(inventory, id) {
+				t.Errorf("%q: missing %s: %s", tc.turns, id, inventory)
+			}
+		}
+		for _, id := range tc.not {
+			if strings.Contains(inventory, id) {
+				t.Errorf("%q: unwanted %s: %s", tc.turns, id, inventory)
+			}
+		}
+	}
+}

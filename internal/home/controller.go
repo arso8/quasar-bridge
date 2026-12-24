@@ -130,44 +130,55 @@ func (c *Controller) HandleDialogue(ctx context.Context, text string, history []
 		return "", err
 	}
 	inventory := Controller{Tools: c.Tools, Planner: c.Planner, Domains: c.Domains}
-	var previous []string
 	if len(inventory.Domains) == 0 {
 		inventory.Domains = controlDomains(text)
-		for i := len(history) - 1; len(inventory.Domains) == 0 && len(previous) == 0 && i >= 0; i-- {
-			if history[i].Role == "user" {
-				previous = controlDomains(history[i].Content)
-			}
-		}
 	}
+	typed := len(inventory.Domains) > 0
 	entities, err := inventory.Entities(ctx)
 	if err != nil {
 		return "", err
 	}
-	// Keep the device type of the previous turn only for a phrase that names no
+	_, explicitRoom := scopeRoomEntities(text, entities)
+	var named []Entity
+	// Names matter only for deciding what to keep from earlier turns.
+	if len(history) > 0 && (!typed || !explicitRoom) {
+		if named, err = c.exposedNamed(ctx, text, entities); err != nil {
+			return "", err
+		}
+	}
+	// Keep the device type of an earlier turn only for a phrase that names no
 	// device itself: "а в спальне?", but not "какие вытяжки ты видишь".
-	if len(previous) > 0 {
-		named := false
-		for _, e := range namedDevices(text, entities) {
-			if named, err = c.exposed(ctx, e.ID, true); err != nil {
+	for i := len(history) - 1; !typed && len(named) == 0 && i >= 0; i-- {
+		if history[i].Role != "user" {
+			continue
+		}
+		previous := controlDomains(history[i].Content)
+		if len(previous) == 0 {
+			mentioned, err := c.exposedNamed(ctx, history[i].Content, entities)
+			if err != nil {
 				return "", err
-			} else if named {
-				break
+			}
+			for _, e := range mentioned {
+				previous = append(previous, entityDomain(e))
 			}
 		}
-		if !named {
-			entities = slices.DeleteFunc(entities, func(e Entity) bool {
-				domain, _, _ := strings.Cut(e.ID, ".")
-				return !slices.Contains(previous, domain)
-			})
+		if len(previous) > 0 {
+			entities = slices.DeleteFunc(entities, func(e Entity) bool { return !slices.Contains(previous, entityDomain(e)) })
+			break
 		}
 	}
 	scoped, roomSpecified := scopeRoomEntities(text, entities)
 	// Prefer a room in the current request; otherwise retain the latest user-specified room,
-	// except for questions about which devices exist.
-	for i := len(history) - 1; !roomSpecified && !inventoryQuestion(text) && i >= 0; i-- {
+	// except for whole-home questions and devices that are not in that room.
+	for i := len(history) - 1; !roomSpecified && !wholeHomeQuestion(text) && i >= 0; i-- {
 		if history[i].Role == "user" {
 			scoped, roomSpecified = scopeRoomEntities(history[i].Content, entities)
 		}
+	}
+	if !explicitRoom && len(named) > 0 && !slices.ContainsFunc(named, func(n Entity) bool {
+		return slices.ContainsFunc(scoped, func(e Entity) bool { return e.ID == n.ID })
+	}) {
+		scoped = entities
 	}
 	entities = scoped
 	start := time.Now()
@@ -410,7 +421,7 @@ func controlDomains(text string) []string {
 			}
 		}
 	}
-	if strings.Contains(s, "свет") || strings.Contains(s, "ламп") || strings.Contains(s, "люстр") {
+	if strings.Contains(s, "свет") || strings.Contains(s, "ламп") || strings.Contains(s, "люстр") || strings.Contains(s, "яркост") {
 		add("light", "switch")
 	}
 	if strings.Contains(s, "розет") {
@@ -489,6 +500,26 @@ func namedDevices(text string, entities []Entity) []Entity {
 	return out
 }
 
+// exposedNamed limits namedDevices to those visible to the voice assistant.
+func (c *Controller) exposedNamed(ctx context.Context, text string, entities []Entity) ([]Entity, error) {
+	var out []Entity
+	for _, e := range namedDevices(text, entities) {
+		visible, err := c.exposed(ctx, e.ID, true)
+		if err != nil {
+			return nil, err
+		}
+		if visible {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func entityDomain(e Entity) string {
+	domain, _, _ := strings.Cut(e.ID, ".")
+	return domain
+}
+
 func scopeRoomEntities(text string, entities []Entity) ([]Entity, bool) {
 	text = strings.ToLower(text)
 	// A whole-home answer explicitly replaces the room from the previous turn.
@@ -548,7 +579,7 @@ var settingNames = map[string]map[string]string{
 func (c *Controller) readSettings(ctx context.Context, entities []Entity) {
 	var ids []string
 	for _, e := range entities {
-		domain, _, _ := strings.Cut(e.ID, ".")
+		domain := entityDomain(e)
 		if settingNames[domain] != nil && e.State != "unavailable" && e.State != "unknown" {
 			ids = append(ids, e.ID)
 		}
@@ -572,7 +603,7 @@ func (c *Controller) readSettings(ctx context.Context, entities []Entity) {
 		return
 	}
 	for i, e := range entities {
-		domain, _, _ := strings.Cut(e.ID, ".")
+		domain := entityDomain(e)
 		for attribute, name := range settingNames[domain] {
 			value, ok := result.Data.States[e.ID].Attributes[attribute].(float64)
 			if !ok {
@@ -659,14 +690,14 @@ func deviceCommand(s string) bool {
 	return false
 }
 
-// inventoryQuestion reports a question about which devices exist. Answering it
-// from the previous turn's room would deny devices in every other room.
-func inventoryQuestion(text string) bool {
+// wholeHomeQuestion reports a question about which devices exist or where they
+// are. Answering it from the previous turn's room would deny every other room.
+func wholeHomeQuestion(text string) bool {
 	s := strings.ToLower(text)
 	if deviceCommand(s) {
 		return false
 	}
-	for _, part := range []string{"видишь", "какие", "других", "другие", "список"} {
+	for _, part := range []string{"видишь", "какие", "где ", "других", "другие", "список"} {
 		if strings.Contains(s, part) {
 			return true
 		}
