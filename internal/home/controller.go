@@ -136,8 +136,9 @@ func (c *Controller) HandleDialogue(ctx context.Context, text string, history []
 		return "", err
 	}
 	scoped, roomSpecified := scopeRoomEntities(text, entities)
-	// Prefer a room in the current request; otherwise retain the latest user-specified room.
-	for i := len(history) - 1; !roomSpecified && i >= 0; i-- {
+	// Prefer a room in the current request; otherwise retain the latest user-specified room,
+	// except for questions about which devices exist.
+	for i := len(history) - 1; !roomSpecified && !inventoryQuestion(text) && i >= 0; i-- {
 		if history[i].Role == "user" {
 			scoped, roomSpecified = scopeRoomEntities(history[i].Content, entities)
 		}
@@ -513,12 +514,35 @@ func (c *Controller) Warm(ctx context.Context, area string) error {
 	return nil
 }
 
-func stateQuestion(text string) bool {
-	s := strings.ToLower(text)
+// deviceCommand reports a request to act on a device rather than a question.
+func deviceCommand(s string) bool {
 	for _, word := range []string{"включи ", "выключи ", "сделай ", "поставь ", "установи ", "открой ", "закрой ", "прибавь ", "убавь "} {
 		if strings.Contains(s, word) {
-			return false
+			return true
 		}
+	}
+	return false
+}
+
+// inventoryQuestion reports a question about which devices exist. Answering it
+// from the previous turn's room would deny devices in every other room.
+func inventoryQuestion(text string) bool {
+	s := strings.ToLower(text)
+	if deviceCommand(s) {
+		return false
+	}
+	for _, part := range []string{"видишь", "какие", "других", "другие", "список"} {
+		if strings.Contains(s, part) {
+			return true
+		}
+	}
+	return false
+}
+
+func stateQuestion(text string) bool {
+	s := strings.ToLower(text)
+	if deviceCommand(s) {
+		return false
 	}
 	for _, part := range []string{"горит ли", "включен ли", "включён ли", "включена ли", "включено ли", "выключен ли", "выключена ли", "какая температур", "какая влажност", "что включено", "что сейчас включено", "состояние", "проверь свет"} {
 		if strings.Contains(s, part) {

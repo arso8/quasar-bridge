@@ -116,6 +116,45 @@ func TestExplicitRoomsOverridePreviousRoom(t *testing.T) {
 	}
 }
 
+func TestInventoryQuestionDoesNotInheritPreviousRoom(t *testing.T) {
+	for text, wholeHome := range map[string]bool{
+		"Какие ещё вентиляторы ты видишь?": true,
+		"А другие вентиляторы есть?":       true,
+		"Включи": false,
+		"Выключи другие вентиляторы": false,
+	} {
+		var inventory string
+		c := Controller{Tools: toolFunc(func(_ context.Context, name string, args map[string]any) (jsontext.Value, error) {
+			switch name {
+			case "ha_get_skill_guide":
+				return json.Marshal(map[string]any{"success": true})
+			case "ha_search":
+				return json.Marshal(map[string]any{"entities": []Entity{
+					{ID: "fan.office", Name: "Вентилятор", State: "off", Area: "Кабинет"},
+					{ID: "fan.bedroom", Name: "Вентилятор", State: "off", Area: "Спальня"},
+				}, "has_more": false})
+			case "ha_get_entity_exposure":
+				return json.Marshal(map[string]any{"exposed_to": map[string]any{"conversation": true}})
+			default:
+				t.Fatalf("unexpected tool %q", name)
+				return nil, nil
+			}
+		}), Domains: []string{"fan"}, Planner: plannerFunc(func(_ context.Context, messages []llm.Message, _ bool) (string, error) {
+			inventory = messages[len(messages)-1].Content
+			return `{"answer":"Хорошо.","actions":[]}`, nil
+		})}
+		if _, err := c.HandleDialogue(t.Context(), text, []llm.Message{
+			{Role: "user", Content: "Включи вентилятор в кабинете"},
+			{Role: "assistant", Content: "Включить на максимум?"},
+		}); err != nil {
+			t.Fatal(text, err)
+		}
+		if !strings.Contains(inventory, "fan.office") || strings.Contains(inventory, "fan.bedroom") != wholeHome {
+			t.Errorf("%q: whole home=%v, inventory: %s", text, wholeHome, inventory)
+		}
+	}
+}
+
 func (f *homeFixture) Call(ctx context.Context, name string, args map[string]any) (jsontext.Value, error) {
 	var value any
 	switch name {
