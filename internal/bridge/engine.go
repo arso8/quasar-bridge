@@ -42,6 +42,8 @@ type Engine struct {
 	Diagnostics   func(context.Context, bool) (string, error)
 	AirPlay       AirPlayController
 	LLM           Completer
+	// HomeLLM classifies requests and plans home commands; nil uses LLM.
+	HomeLLM Completer
 	// Clock supplies local time for the model's system prompt; nil omits it.
 	Clock     func() time.Time
 	Assistant Completer
@@ -94,6 +96,13 @@ func cloudCanTakeOver(decision RouteDecision, result Resolution, err error) bool
 	return unavailable && result.Route == "home" && decision.Source != "dialogue"
 }
 
+func (e *Engine) homeModel() Completer {
+	if e.HomeLLM != nil {
+		return e.HomeLLM
+	}
+	return e.LLM
+}
+
 func (e *Engine) observeHomeModel(err error) {
 	if err == nil {
 		e.homeModelDown.Store(false)
@@ -105,12 +114,13 @@ func (e *Engine) observeHomeModel(err error) {
 // homeModelAnswers repeats a cheap request after a failure, so that a command
 // reaches the cloud before local progress starts and recovery is noticed.
 func (e *Engine) homeModelAnswers(ctx context.Context) bool {
-	if e.LLM == nil || !e.homeModelDown.Load() {
+	model := e.homeModel()
+	if model == nil || !e.homeModelDown.Load() {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := e.LLM.Complete(ctx, []llm.Message{{Role: "user", Content: "Ответь одним словом: связь"}}, false)
+	_, err := model.Complete(ctx, []llm.Message{{Role: "user", Content: "Ответь одним словом: связь"}}, false)
 	e.observeHomeModel(err)
 	return !e.homeModelDown.Load()
 }
@@ -407,7 +417,8 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		return RouteDecision{Route: p.defaultRoute, Source: "default"}
 	}
 	failed := RouteDecision{Route: p.classifier.OnError, Source: "classifier_error"}
-	if e.LLM == nil {
+	model := e.homeModel()
+	if model == nil {
 		return failed
 	}
 	classCtx, cancel := context.WithTimeout(ctx, time.Duration(p.classifier.TimeoutMS)*time.Millisecond)
@@ -415,7 +426,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	messages := []llm.Message{{Role: "system", Content: p.classifier.Prompt}}
 	messages = append(messages, snapshot.Messages...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
-	answer, err := e.LLM.Complete(classCtx, messages, true)
+	answer, err := model.Complete(classCtx, messages, true)
 	e.observeHomeModel(err)
 	if err != nil {
 		slog.Warn("classifier_failed", "error", err)

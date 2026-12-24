@@ -16,7 +16,7 @@ function saveQueryDialog(id) {
 const logState = { cursor: 0, run: "", rows: [], paused: false, busy: false };
 const settingLabels = {
   mode: "Режим Bridge", listen: "Адрес HTTP-сервера", upstream: "Сервер Алисы", allowed_ips: "Разрешённые адреса",
-  llm_base_url: "Адрес сервера модели", llm_model: "Модель", llm_api: "Формат API", llm_reasoning_effort: "Усилие рассуждения", llm_max_output_tokens: "Максимум токенов ответа", llm_hosted_tools: "Серверные инструменты", llm_chat_parameters: "Параметры генерации", llm_strip_prefixes: "Обращения к модели", llm_tts_markup: "Голоса и звуковые эффекты", home_warm_area: "Область Home Assistant", listen_after_reply: "Слушать после ответа",
+  llm_base_url: "Адрес сервера модели", llm_model: "Модель", home_llm_model: "Модель для умного дома", llm_api: "Формат API", llm_reasoning_effort: "Усилие рассуждения", llm_max_output_tokens: "Максимум токенов ответа", llm_hosted_tools: "Серверные инструменты", llm_chat_parameters: "Параметры генерации", llm_strip_prefixes: "Обращения к модели", llm_tts_markup: "Голоса и звуковые эффекты", home_warm_area: "Область Home Assistant", listen_after_reply: "Слушать после ответа",
   "dialogue_context.enabled": "Контекст диалога", "dialogue_context.ttl_seconds": "Время жизни контекста, с", "dialogue_context.max_turns": "Пар вопрос / ответ", "dialogue_context.max_chars": "Максимум символов контекста",
   "local_progress.enabled": "Звук ожидания ответа", "local_progress.after_ms": "Задержка первого звука, мс", "local_progress.interval_ms": "Интервал повторения, мс",
   "conversation_log.enabled": "Запись диалогов", "conversation_log.max_size_mb": "Размер журнала, МиБ", "conversation_log.max_backups": "Число архивов", "conversation_log.max_text_chars": "Символов в записи",

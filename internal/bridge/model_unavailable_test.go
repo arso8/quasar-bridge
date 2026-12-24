@@ -140,3 +140,28 @@ func TestNativeSwitchesToCloudOnlyBeforeLocalProgress(t *testing.T) {
 		})
 	}
 }
+
+func TestHomeModelClassifiesAndMainModelAnswers(t *testing.T) {
+	var used []string
+	model := func(name string) completionFunc {
+		return func(_ context.Context, _ []llm.Message, structured bool) (string, error) {
+			used = append(used, name)
+			if structured {
+				return `{"route":"llm"}`, nil
+			}
+			return "Ответ", nil
+		}
+	}
+	e := &Engine{LLM: model("main"), HomeLLM: model("home")}
+	cfg := DefaultRoutingConfig()
+	cfg.Rules = nil
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Resolve(t.Context(), "почему небо голубое"); err != nil {
+		t.Fatal(err)
+	}
+	if len(used) != 2 || used[0] != "home" || used[1] != "main" {
+		t.Fatalf("models=%v", used)
+	}
+}

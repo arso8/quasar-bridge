@@ -34,6 +34,7 @@ var voiceSettings = []voiceSetting{
 	{"mode", "Режим Bridge: observe передаёт запросы Яндексу; hybrid включает локальные маршруты и LLM и требует настроенные llm_base_url и llm_model. Смена режима требует перезапуска.", "QUASAR_MODE", true},
 	{"diagnostics.network_access", "Логическое: разрешить доступ к веб-панели диагностики по сети. По умолчанию false: доступ только через localhost. Применяется reload без перезапуска.", "", false},
 	{"llm_model", "Модель LLM; непустая строка в hybrid. Наличие модели на сервере отдельно не проверяется.", "QUASAR_LLM_MODEL", true},
+	{"home_llm_model", "Модель для выбора маршрута и управления умным домом; пустая строка — использовать llm_model.", "QUASAR_HOME_LLM_MODEL", true},
 	{"llm_api", "API: chat_completions, responses или chatgpt. Зависимые параметры меняй одним вызовом.", "QUASAR_LLM_API", true},
 	{"llm_reasoning_effort", "Усилие рассуждения: пустая строка, none, minimal, low, medium, high, xhigh, max; только responses/chatgpt.", "QUASAR_LLM_REASONING_EFFORT", true},
 	{"llm_max_output_tokens", "Лимит выходных токенов: положительное целое число.", "", true},

@@ -28,6 +28,16 @@ func newLLMClient(cfg config, apiKey string) *llm.Client {
 	return c
 }
 
+// newHomeLLMClient returns the client that classifies requests and plans home
+// commands. Without home_llm_model it is the main client itself.
+func newHomeLLMClient(cfg config, apiKey string, main *llm.Client) *llm.Client {
+	if cfg.HomeLLMModel == "" {
+		return main
+	}
+	cfg.LLMModel = cfg.HomeLLMModel
+	return newLLMClient(cfg, apiKey)
+}
+
 func runChatGPTAuth(ctx context.Context, action, path, address string, out io.Writer) error {
 	if path == "" {
 		var err error

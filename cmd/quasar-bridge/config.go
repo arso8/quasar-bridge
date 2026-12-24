@@ -45,6 +45,7 @@ type config struct {
 	LLMBaseURL         string               `json:"llm_base_url"`
 	LLMSystemPrompt    string               `json:"llm_system_prompt,omitempty"`
 	LLMModel           string               `json:"llm_model"`
+	HomeLLMModel       string               `json:"home_llm_model,omitempty"`
 	LLMAPI             string               `json:"llm_api"`
 	LLMChatGPTAuthFile string               `json:"llm_chatgpt_auth_file"`
 	LLMReasoningEffort string               `json:"llm_reasoning_effort"`
@@ -82,7 +83,7 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		"QUASAR_TLS_CERT": &cfg.TLSCert, "QUASAR_TLS_KEY": &cfg.TLSKey,
 		"QUASAR_MODE": &cfg.Mode, "QUASAR_LLM_BASE_URL": &cfg.LLMBaseURL,
 		"QUASAR_LLM_SYSTEM_PROMPT": &cfg.LLMSystemPrompt,
-		"QUASAR_LLM_MODEL":         &cfg.LLMModel, "QUASAR_HOME_WARM_AREA": &cfg.HomeWarmArea,
+		"QUASAR_LLM_MODEL":         &cfg.LLMModel, "QUASAR_HOME_LLM_MODEL": &cfg.HomeLLMModel, "QUASAR_HOME_WARM_AREA": &cfg.HomeWarmArea,
 		"QUASAR_LLM_API": &cfg.LLMAPI, "QUASAR_LLM_REASONING_EFFORT": &cfg.LLMReasoningEffort,
 		"QUASAR_LLM_CHATGPT_AUTH_FILE": &cfg.LLMChatGPTAuthFile,
 	} {

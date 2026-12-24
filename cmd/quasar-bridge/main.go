@@ -207,7 +207,8 @@ func main() {
 	}}
 	logs := new(journal.Writer)
 	lc := newLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY"))
-	engine := &bridge.Engine{LLM: lc, SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
+	homeLLM := newHomeLLMClient(cfg, os.Getenv("QUASAR_LLM_API_KEY"), lc)
+	engine := &bridge.Engine{LLM: lc, HomeLLM: homeLLM, SystemPrompt: cfg.LLMSystemPrompt, Dialogue: dialogue.New(cfg.DialogueContext), StripPrefixes: cfg.LLMStripPrefixes, TTSMarkup: cfg.LLMTTSMarkup}
 	// The time zone was validated with the configuration.
 	if location, err := time.LoadLocation(cfg.AssistantTools.Timezone); err == nil {
 		engine.Clock = func() time.Time { return time.Now().In(location) }
@@ -268,7 +269,7 @@ func main() {
 	var musicQueue *assistant.MusicQueue
 	var hc *home.Controller
 	if endpoint := os.Getenv("QUASAR_HOME_MCP_URL"); endpoint != "" {
-		hc = &home.Controller{Tools: &home.MCP{URL: endpoint}, Planner: lc}
+		hc = &home.Controller{Tools: &home.MCP{URL: endpoint}, Planner: homeLLM}
 		engine.Home = hc
 	}
 	if cfg.AssistantTools.Enabled {
@@ -327,6 +328,13 @@ func main() {
 				slog.Error("LLM check failed", "error", err)
 				writeLLMProviderError(os.Stderr, err)
 				os.Exit(1)
+			}
+			if homeLLM != lc {
+				if _, err := homeLLM.Complete(ctx, []llm.Message{{Role: "user", Content: "Ответь одним словом: связь"}}, false); err != nil {
+					slog.Error("home LLM check failed", "error", err)
+					writeLLMProviderError(os.Stderr, err)
+					os.Exit(1)
+				}
 			}
 			if hc == nil {
 				fmt.Println("LLM: ok; Home Assistant: disabled")
