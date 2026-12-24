@@ -55,6 +55,7 @@ type config struct {
 	LLMStripPrefixes   []string             `json:"llm_strip_prefixes"`
 	LLMTTSMarkup       bool                 `json:"llm_tts_markup"`
 	HomeWarmArea       string               `json:"home_warm_area"`
+	HomeArea           string               `json:"home_area,omitempty"`
 	ListenAfterReply   bool                 `json:"listen_after_reply"`
 	Routing            bridge.RoutingConfig `json:"routing"`
 }
@@ -83,7 +84,7 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		"QUASAR_TLS_CERT": &cfg.TLSCert, "QUASAR_TLS_KEY": &cfg.TLSKey,
 		"QUASAR_MODE": &cfg.Mode, "QUASAR_LLM_BASE_URL": &cfg.LLMBaseURL,
 		"QUASAR_LLM_SYSTEM_PROMPT": &cfg.LLMSystemPrompt,
-		"QUASAR_LLM_MODEL":         &cfg.LLMModel, "QUASAR_HOME_LLM_MODEL": &cfg.HomeLLMModel, "QUASAR_HOME_WARM_AREA": &cfg.HomeWarmArea,
+		"QUASAR_LLM_MODEL":         &cfg.LLMModel, "QUASAR_HOME_LLM_MODEL": &cfg.HomeLLMModel, "QUASAR_HOME_WARM_AREA": &cfg.HomeWarmArea, "QUASAR_HOME_AREA": &cfg.HomeArea,
 		"QUASAR_LLM_API": &cfg.LLMAPI, "QUASAR_LLM_REASONING_EFFORT": &cfg.LLMReasoningEffort,
 		"QUASAR_LLM_CHATGPT_AUTH_FILE": &cfg.LLMChatGPTAuthFile,
 	} {

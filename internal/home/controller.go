@@ -29,6 +29,7 @@ type Controller struct {
 	Tools        ToolCaller
 	Planner      Planner
 	Domains      []string
+	Area         string // room of the speaker, for phrases that name no room
 	exposureMu   sync.Mutex
 	guideMu      sync.Mutex
 	guidesLoaded bool
@@ -138,47 +139,42 @@ func (c *Controller) HandleDialogue(ctx context.Context, text string, history []
 	if err != nil {
 		return "", err
 	}
-	_, explicitRoom := scopeRoomEntities(text, entities)
+	scoped, explicitRoom := scopeRoomEntities(text, entities)
 	var named []Entity
-	// Names matter only for deciding what to keep from earlier turns.
-	if len(history) > 0 && (!typed || !explicitRoom) {
+	// Names matter only when the phrase leaves the room or the type open.
+	if (len(history) > 0 || c.Area != "") && (!typed || !explicitRoom) {
 		if named, err = c.exposedNamed(ctx, text, entities); err != nil {
 			return "", err
 		}
 	}
+	complete := typed || len(named) > 0
+	subject := named
 	// Keep the device type of an earlier turn only for a phrase that names no
 	// device itself: "а в спальне?", but not "какие вытяжки ты видишь".
-	for i := len(history) - 1; !typed && len(named) == 0 && i >= 0; i-- {
+	for i := len(history) - 1; !complete && i >= 0; i-- {
 		if history[i].Role != "user" {
 			continue
 		}
 		previous := controlDomains(history[i].Content)
-		if len(previous) == 0 {
-			mentioned, err := c.exposedNamed(ctx, history[i].Content, entities)
-			if err != nil {
+		if len(previous) == 0 || !explicitRoom && c.Area != "" {
+			if subject, err = c.exposedNamed(ctx, history[i].Content, entities); err != nil {
 				return "", err
 			}
-			for _, e := range mentioned {
+		}
+		if len(previous) == 0 {
+			for _, e := range subject {
 				previous = append(previous, entityDomain(e))
 			}
 		}
 		if len(previous) > 0 {
+			typed = true
 			entities = slices.DeleteFunc(entities, func(e Entity) bool { return !slices.Contains(previous, entityDomain(e)) })
+			scoped, _ = scopeRoomEntities(text, entities)
 			break
 		}
 	}
-	scoped, roomSpecified := scopeRoomEntities(text, entities)
-	// Prefer a room in the current request; otherwise retain the latest user-specified room,
-	// except for whole-home questions and devices that are not in that room.
-	for i := len(history) - 1; !roomSpecified && !wholeHomeQuestion(text) && i >= 0; i-- {
-		if history[i].Role == "user" {
-			scoped, roomSpecified = scopeRoomEntities(history[i].Content, entities)
-		}
-	}
-	if !explicitRoom && len(named) > 0 && !slices.ContainsFunc(named, func(n Entity) bool {
-		return slices.ContainsFunc(scoped, func(e Entity) bool { return e.ID == n.ID })
-	}) {
-		scoped = entities
+	if !explicitRoom {
+		scoped = c.impliedRoom(text, history, entities, subject, typed, complete)
 	}
 	entities = scoped
 	start := time.Now()
@@ -219,6 +215,10 @@ func (c *Controller) HandleDialogue(ctx context.Context, text string, history []
 		return "Не нашлось подходящих устройств, разрешённых для голосового помощника в Home Assistant.", nil
 	}
 
+	location := ""
+	if c.Area != "" {
+		location = " Колонка стоит в комнате «" + c.Area + "»: если комната не названа ни в запросе, ни в истории, выбирай устройства этой комнаты без переспроса."
+	}
 	c.readSettings(ctx, entities)
 	data, err := json.Marshal(entities)
 	if err != nil {
@@ -228,7 +228,7 @@ func (c *Controller) HandleDialogue(ctx context.Context, text string, history []
 		return "Уточните комнату и тип устройства: найдено слишком много устройств.", nil
 	}
 	if stateQuestion(text) {
-		messages := []llm.Message{{Role: "system", Content: "Ответь на вопрос о состоянии умного дома по текущему списку HA. История нужна только для понимания уточнений; состояния бери из текущего списка, а не из прошлых ответов. Отвечай по-русски, никаких действий. Отвечай одной фразой до десяти слов: сразу значение или имена, без вступлений, оговорок и советов. Уровни называй, только если о них спросили. Перечисляя устройства, называй комнату каждого, если её нет в имени. У выключенного устройства нет яркости и скорости: скажи, что оно выключено. Если нужного значения нет, скажи только, что его не видно. settings — текущие уровни: brightness_pct — яркость, percentage — скорость, position — открытие шторы, volume_pct — громкость в процентах, target_temperature и current_temperature — заданная и фактическая температура. Состояние каждого устройства перечисляй, только если об этом спросили. Для освещения учитывай группы и отдельные светильники; переключатели Adaptive Lighting — настройки автоматики, а не источники света. unavailable/unknown означает отсутствие данных. Не придумывай значения. Числа округляй до целых или десятых и пиши с запятой, но ненулевое значение не округляй до нуля: оставляй первую значащую цифру (0,04, а не 0); единицу называй, только если она ясна из названия датчика: температура — градусы, влажность — проценты. Называй устройства по friendly_name, никогда не упоминай entity_id в ответе: его читают вслух."}}
+		messages := []llm.Message{{Role: "system", Content: "Ответь на вопрос о состоянии умного дома по текущему списку HA. История нужна только для понимания уточнений; состояния бери из текущего списка, а не из прошлых ответов. Отвечай по-русски, никаких действий. Отвечай одной фразой до десяти слов: сразу значение или имена, без вступлений, оговорок и советов. Уровни называй, только если о них спросили. Перечисляя устройства, называй комнату каждого, если её нет в имени. У выключенного устройства нет яркости и скорости: скажи, что оно выключено. Если нужного значения нет, скажи только, что его не видно. settings — текущие уровни: brightness_pct — яркость, percentage — скорость, position — открытие шторы, volume_pct — громкость в процентах, target_temperature и current_temperature — заданная и фактическая температура. Состояние каждого устройства перечисляй, только если об этом спросили. Для освещения учитывай группы и отдельные светильники; переключатели Adaptive Lighting — настройки автоматики, а не источники света. unavailable/unknown означает отсутствие данных. Не придумывай значения. Числа округляй до целых или десятых и пиши с запятой, но ненулевое значение не округляй до нуля: оставляй первую значащую цифру (0,04, а не 0); единицу называй, только если она ясна из названия датчика: температура — градусы, влажность — проценты. Называй устройства по friendly_name, никогда не упоминай entity_id в ответе: его читают вслух." + location}}
 		messages = append(messages, history...)
 		messages = append(messages, llm.Message{Role: "user", Content: "Устройства: " + string(data) + "\nВопрос: " + text})
 		answer, err := c.Planner.Complete(ctx, messages, false)
@@ -243,7 +243,7 @@ func (c *Controller) HandleDialogue(ctx context.Context, text string, history []
 		services = append(services, name)
 	}
 	slices.Sort(services)
-	prompt += strings.Join(services, ", ") + ". История нужна для понимания последнего уточнения. Ответ «да» подтверждает только последнее заданное уточнение, «нет» отменяет его, а «нет» с новым уточнением — исправленная команда: выполни её сразу. Если подходит ровно одно устройство, выполняй команду без переспроса, даже если имя неполное. Не повторяй уже выполненные действия из истории и не трактуй «да» как разрешение на новое действие без ожидающего подтверждения. Состояния и доступность бери только из текущего списка устройств."
+	prompt += strings.Join(services, ", ") + ". История нужна для понимания последнего уточнения. Ответ «да» подтверждает только последнее заданное уточнение, «нет» отменяет его, а «нет» с новым уточнением — исправленная команда: выполни её сразу. Если подходит ровно одно устройство, выполняй команду без переспроса, даже если имя неполное. Не повторяй уже выполненные действия из истории и не трактуй «да» как разрешение на новое действие без ожидающего подтверждения. Состояния и доступность бери только из текущего списка устройств." + location
 	messages := []llm.Message{{Role: "system", Content: prompt}}
 	messages = append(messages, history...)
 	messages = append(messages, llm.Message{Role: "user", Content: "Устройства: " + string(data) + "\nЗапрос: " + text})
@@ -488,7 +488,7 @@ func namedDevices(text string, entities []Entity) []Entity {
 	for _, e := range entities {
 		if slices.ContainsFunc(letterWords(e.Name+" "+strings.Join(e.Aliases, " ")), func(name string) bool {
 			stem := wordStem(name)
-			return !rooms[stem] && !strings.HasPrefix(stem, "включ") && !strings.HasPrefix(stem, "выключ") &&
+			return !rooms[stem] && stem != "свет" && !strings.HasPrefix(stem, "включ") && !strings.HasPrefix(stem, "выключ") &&
 				slices.ContainsFunc(spoken, func(word string) bool {
 					// Three letters are too few to allow an ending: "бра", but not "брат".
 					return word == stem || len([]rune(stem)) > 3 && strings.HasPrefix(word, stem)
@@ -498,6 +498,71 @@ func namedDevices(text string, entities []Entity) []Entity {
 		}
 	}
 	return out
+}
+
+// impliedRoom narrows a phrase without a room. The latest room of the dialogue
+// wins for a continuation; a complete command prefers the room of the speaker.
+func (c *Controller) impliedRoom(text string, history []llm.Message, entities, subject []Entity, typed, complete bool) []Entity {
+	if wholeHomeQuestion(text) || c.Area != "" && wholeHomePhrase(text) {
+		return entities
+	}
+	holds := func(room []Entity) bool {
+		return len(subject) == 0 || slices.ContainsFunc(subject, func(s Entity) bool {
+			return slices.ContainsFunc(room, func(e Entity) bool { return e.ID == s.ID })
+		})
+	}
+	local, known := []Entity(nil), false
+	if c.Area != "" {
+		local, known = scopeRoomEntities(c.Area, entities)
+	}
+	known = known && len(local) > 0 && (typed || len(subject) > 0) && holds(local)
+	if known && complete && !continuesDialogue(text, history) {
+		return local
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role != "user" {
+			continue
+		}
+		if room, ok := scopeRoomEntities(history[i].Content, entities); ok {
+			if holds(room) {
+				return room
+			}
+			break
+		}
+	}
+	if known {
+		return local
+	}
+	return entities
+}
+
+// wholeHomePhrase recognizes an explicit whole-home scope inside a command.
+func wholeHomePhrase(text string) bool {
+	words := letterWords(text)
+	for i, word := range words {
+		switch word {
+		case "везде", "всюду", "дома", "доме", "дому", "квартире", "всех":
+			return true
+		case "все": // "все вытяжки", but not a final "выключи все".
+			if i+1 < len(words) && words[i+1] != "пожалуйста" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// continuesDialogue reports an answer to a question or an addition such as
+// "а люстру" and "и свет там".
+func continuesDialogue(text string, history []llm.Message) bool {
+	if len(history) == 0 {
+		return false
+	}
+	if last := history[len(history)-1]; last.Role == "assistant" && strings.Contains(last.Content, "?") {
+		return true
+	}
+	words := letterWords(text)
+	return len(words) > 0 && (words[0] == "а" || words[0] == "и") || slices.Contains(words, "там") || slices.Contains(words, "тоже")
 }
 
 // exposedNamed limits namedDevices to those visible to the voice assistant.
@@ -520,15 +585,8 @@ func entityDomain(e Entity) string {
 	return domain
 }
 
-func scopeRoomEntities(text string, entities []Entity) ([]Entity, bool) {
-	text = strings.ToLower(text)
-	// A whole-home answer explicitly replaces the room from the previous turn.
-	switch strings.Trim(strings.TrimSpace(text), " .,!?:;") {
-	case "во всей квартире", "по всей квартире", "во всём доме", "во всем доме", "по всему дому", "во всех комнатах", "везде":
-		return entities, true
-	}
-	// "везде, кроме спальни" excludes the room instead of selecting it.
-	text, _, except := strings.Cut(text, "кроме")
+// roomStems lists the room names of the home that text mentions.
+func roomStems(text string, entities []Entity) []string {
 	var stems []string
 	for _, e := range entities {
 		for _, word := range letterWords(e.Area) {
@@ -544,8 +602,21 @@ func scopeRoomEntities(text string, entities []Entity) ([]Entity, bool) {
 			}
 		}
 	}
+	return stems
+}
+
+func scopeRoomEntities(text string, entities []Entity) ([]Entity, bool) {
+	text = strings.ToLower(text)
+	// A whole-home answer explicitly replaces the room from the previous turn.
+	switch strings.Trim(strings.TrimSpace(text), " .,!?:;") {
+	case "во всей квартире", "по всей квартире", "во всём доме", "во всем доме", "по всему дому", "во всех комнатах", "везде":
+		return entities, true
+	}
+	// "везде, кроме спальни" excludes the room instead of selecting it.
+	text, excluded, _ := strings.Cut(text, "кроме")
+	stems := roomStems(text, entities)
 	if len(stems) == 0 {
-		return entities, except
+		return entities, len(roomStems(excluded, entities)) > 0
 	}
 	var out []Entity
 	for _, e := range entities {

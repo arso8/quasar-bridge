@@ -660,3 +660,85 @@ func TestDialogueContextFollowsTheLatestDevice(t *testing.T) {
 		}
 	}
 }
+
+func TestSpeakerRoomAppliesWhenNoRoomIsNamed(t *testing.T) {
+	home := []Entity{
+		{ID: "light.disc_b", Name: "Блинчики", State: "on", Area: "Спальня"}, {ID: "climate.b", Name: "Кондиционер спальня", State: "off", Area: "Спальня"},
+		{ID: "light.disc_l", Name: "Блинчики", State: "on", Area: "Гостиная"}, {ID: "light.disc_k", Name: "Блинчик", State: "on", Area: "Кухня"},
+		{ID: "light.lamp_k", Name: "Люстра", State: "on", Area: "Кухня"}, {ID: "climate.k", Name: "Кондиционер кухня", State: "off", Area: "Кухня"},
+		{ID: "fan.k", Name: "Вытяжка", State: "off", Area: "Кухня"}, {ID: "fan.bath", Name: "Вытяжка", State: "off", Area: "Ванная"},
+		{ID: "light.closet", Name: "Свет гардероба", State: "on", Area: "Гардероб"},
+	}
+	for _, tc := range []struct {
+		turns []string // user, assistant, user, ...
+		want  string   // exact inventory, in the order above
+	}{
+		{[]string{"Блинчик 70%"}, "light.disc_b climate.b"},
+		{[]string{"Блинчики 70%"}, "light.disc_b climate.b"},
+		{[]string{"Свет 50 процентов"}, "light.disc_b"},
+		{[]string{"Выключи весь свет, кроме бра"}, "light.disc_b"},
+		{[]string{"Блинчики в гостиной 70%"}, "light.disc_l"},
+		{[]string{"Кондиционер 22 градуса"}, "climate.b"},
+		{[]string{"Люстра 50%"}, "light.disc_b light.disc_l light.disc_k light.lamp_k light.closet"},
+		{[]string{"Вытяжки на максимум"}, "fan.k fan.bath"},
+		{[]string{"Выключи свет везде"}, "light.disc_b light.disc_l light.disc_k light.lamp_k light.closet"},
+		{[]string{"Выключи все кондиционеры"}, "climate.b climate.k"},
+		{[]string{"Где включён свет"}, "light.disc_b light.disc_l light.disc_k light.lamp_k light.closet"},
+		// A finished command elsewhere does not move the speaker, a continuation does.
+		{[]string{"Вытяжку на кухне на максимум", "Готово: Вытяжка.", "Блинчики 70%"}, "light.disc_b climate.b"},
+		{[]string{"Свет на кухне 50%", "Готово: Люстра.", "А теперь на 30 процентов"}, "light.disc_k light.lamp_k"},
+		{[]string{"Свет на кухне 50%", "Люстру или Блинчик?", "Блинчик"}, "light.disc_k light.lamp_k climate.k fan.k"},
+		{[]string{"Блинчики 70%", "Готово: Блинчики.", "Ещё ярче"}, "light.disc_b"},
+		{[]string{"Блинчики 70%", "Готово: Блинчики.", "А в гостиной?"}, "light.disc_l"},
+	} {
+		var inventory []Entity
+		c := Controller{Area: "Спальня", Tools: toolFunc(func(_ context.Context, name string, args map[string]any) (jsontext.Value, error) {
+			switch name {
+			case "ha_get_skill_guide":
+				return jsontext.Value(`{"success":true}`), nil
+			case "ha_search":
+				out := []Entity{}
+				for _, e := range home {
+					if entityDomain(e) == args["domain_filter"] {
+						out = append(out, e)
+					}
+				}
+				return json.Marshal(map[string]any{"entities": out})
+			case "ha_get_entity_exposure":
+				return jsontext.Value(`{"exposed_to":{"conversation":true}}`), nil
+			case "ha_get_state":
+				return jsontext.Value(`{"data":{"states":{}}}`), nil
+			default:
+				t.Fatalf("unexpected tool %q", name)
+				return nil, nil
+			}
+		}), Planner: plannerFunc(func(_ context.Context, messages []llm.Message, _ bool) (string, error) {
+			if !strings.Contains(messages[0].Content, "«Спальня»") {
+				t.Error("the model does not know the room of the speaker")
+			}
+			data := messages[len(messages)-1].Content
+			data = data[strings.Index(data, "["):]
+			inventory = nil
+			if err := json.UnmarshalDecode(jsontext.NewDecoder(strings.NewReader(data)), &inventory); err != nil {
+				t.Fatal(err)
+			}
+			return `{"answer":"Хорошо.","actions":[]}`, nil
+		})}
+		var history []llm.Message
+		for i, text := range tc.turns[:len(tc.turns)-1] {
+			history = append(history, llm.Message{Role: []string{"user", "assistant"}[i%2], Content: text})
+		}
+		if _, err := c.HandleDialogue(t.Context(), tc.turns[len(tc.turns)-1], history); err != nil {
+			t.Fatal(tc.turns, err)
+		}
+		var got []string
+		for _, e := range home {
+			if slices.ContainsFunc(inventory, func(i Entity) bool { return i.ID == e.ID }) {
+				got = append(got, e.ID)
+			}
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("%q: got %v, want %s", tc.turns, got, tc.want)
+		}
+	}
+}
