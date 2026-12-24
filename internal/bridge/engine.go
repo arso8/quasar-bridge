@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"github.com/skrashevich/quasar-bridge/internal/configvoice"
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"strings"
@@ -40,12 +41,14 @@ type Engine struct {
 	Diagnostics   func(context.Context, bool) (string, error)
 	AirPlay       AirPlayController
 	LLM           Completer
-	Assistant     Completer
-	Home          HomeHandler
-	Playback      PlaybackController
-	Music         MusicStarter
-	Dialogue      *dialogue.Store
-	TTSMarkup     bool
+	// Clock supplies local time for the model's system prompt; nil omits it.
+	Clock     func() time.Time
+	Assistant Completer
+	Home      HomeHandler
+	Playback  PlaybackController
+	Music     MusicStarter
+	Dialogue  *dialogue.Store
+	TTSMarkup bool
 	// StripPrefixes are model addresses removed only from outbound requests.
 	// An empty list disables stripping.
 	StripPrefixes []string
@@ -222,7 +225,7 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 	if strings.TrimSpace(system) == "" {
 		system = defaultSystemPrompt
 	}
-	messages := []llm.Message{{Role: "system", Content: system + e.ttsInstructions()}}
+	messages := []llm.Message{{Role: "system", Content: system + e.currentTime() + e.ttsInstructions()}}
 	messages = append(messages, snapshot.Messages...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	messages = e.modelMessages(messages)
@@ -248,6 +251,20 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 		return Resolution{Route: r.Route}, context.Canceled
 	}
 	return r, nil
+}
+
+var (
+	weekdays = [...]string{"воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"}
+	months   = [...]string{"января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"}
+)
+
+// currentTime keeps the model from answering date questions from its training data.
+func (e *Engine) currentTime() string {
+	if e.Clock == nil {
+		return ""
+	}
+	now := e.Clock()
+	return fmt.Sprintf("\nСейчас %s, %d %s %d года, %s (%s).", weekdays[now.Weekday()], now.Day(), months[now.Month()-1], now.Year(), now.Format("15:04"), now.Location())
 }
 func containsOne(text string, needles []string) bool {
 	for _, s := range needles {
