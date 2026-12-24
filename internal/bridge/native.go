@@ -28,6 +28,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
+	"github.com/skrashevich/quasar-bridge/internal/llm"
 	"github.com/skrashevich/quasar-bridge/internal/reply"
 	"github.com/skrashevich/quasar-bridge/internal/sound"
 	"github.com/skrashevich/quasar-bridge/internal/wire"
@@ -566,7 +567,8 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 				}
 				if err != nil {
 					n.discardSound(p)
-					result.Answer = "Сейчас не получилось получить ответ локальной модели."
+					slog.Warn("native_llm_failed", "request", requestTag(p.id), "error", err)
+					result.Answer = modelFailure(err)
 				}
 				_ = n.sendCancel(p.ctx, p.id)
 				if err := n.reply(p, result); err != nil {
@@ -667,6 +669,16 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				}
 				result, err = routed.ResolveDecision(p.ctx, text, decision)
 				stop()
+				if cloudCanTakeOver(decision, result, err) && p.ctx.Err() == nil {
+					n.mu.Lock()
+					streaming := p.streaming
+					n.mu.Unlock()
+					// After local progress has started, the cloud request is already canceled.
+					if !streaming {
+						slog.Warn("native_home_model_unavailable", "request", requestTag(p.id), "error", err)
+						result, err = Resolution{Route: "yandex"}, nil
+					}
+				}
 			} else {
 				result, err = n.resolver.Resolve(p.ctx, text)
 			}
@@ -687,15 +699,20 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				slog.Warn("native_diagnostics_failed", "request", requestTag(p.id), "error", err)
 				result.Answer = "Не удалось изменить сетевой доступ к веб-интерфейсу. Проверьте журнал Quasar Bridge."
 			} else if result.Route == "home" {
+				slog.Warn("native_home_failed", "request", requestTag(p.id), "error", err)
 				result.Answer = "Не удалось подтвердить выполнение команды в умном доме."
+				if unavailable, _ := llm.Unavailable(err); unavailable {
+					result.Answer = modelFailure(err) + " Команда не выполнена."
+				}
 			} else if result.Route == "airplay" {
 				result.Answer = "Не удалось изменить состояние AirPlay. Проверьте журнал Quasar Bridge."
 			} else if result.Route == "music" {
 				slog.Warn("native_music_failed", "request", requestTag(p.id), "error", err)
 				result.Answer = "Не удалось включить музыку с этой страницы."
 			} else {
+				slog.Warn("native_llm_failed", "request", requestTag(p.id), "error", err)
 				result.Route = "llm"
-				result.Answer = "Сейчас не получилось получить ответ локальной модели."
+				result.Answer = modelFailure(err)
 			}
 		}
 		n.serverMu.Lock()
@@ -773,6 +790,17 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			slog.Warn("native_reply_failed", "request", requestTag(p.id))
 		}
 	})
+}
+
+// modelFailure is spoken instead of an answer.
+func modelFailure(err error) string {
+	switch unavailable, rateLimited := llm.Unavailable(err); {
+	case rateLimited:
+		return "Нейросеть сейчас недоступна: исчерпан лимит запросов."
+	case unavailable:
+		return "Нейросеть сейчас недоступна."
+	}
+	return "Сейчас не получилось получить ответ локальной модели."
 }
 func (n *Native) sendCancel(ctx context.Context, id string) error {
 	m := &client.TClientMessage{Message: &client.TClientMessage_Event{Event: &client.TClientMessage_TEvent{Header: &header.TEventHeader{MessageId: newID()}, Event: &client.TClientMessage_TEvent_CancelRequest{CancelRequest: &cancellation.TCancelRequest{RequestMessageId: id, Reason: &cancellation.TCancelRequest_LocalExecution{LocalExecution: &cancellation.TCancelRequest_TReasonLocalExecution{}}}}}}}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/skrashevich/quasar-bridge/internal/configvoice"
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,6 +54,8 @@ type Engine struct {
 	// An empty list disables stripping.
 	StripPrefixes []string
 	dialogueOnce  sync.Once
+	// homeModelDown is set while the model behind home control does not answer.
+	homeModelDown atomic.Bool
 	routing       atomic.Pointer[RoutingPolicy]
 }
 
@@ -75,7 +78,41 @@ func (e *Engine) Prepare(ctx context.Context) context.Context {
 }
 
 func (e *Engine) Resolve(ctx context.Context, text string) (Resolution, error) {
-	return e.ResolveDecision(ctx, text, e.Decide(ctx, text))
+	decision := e.Decide(ctx, text)
+	result, err := e.ResolveDecision(ctx, text, decision)
+	if cloudCanTakeOver(decision, result, err) {
+		return Resolution{Route: "yandex"}, nil
+	}
+	return result, err
+}
+
+// cloudCanTakeOver reports a home command that the model never planned, so no
+// device was touched. A reply to the model's own question stays local: without
+// that question the cloud could run an unrelated command.
+func cloudCanTakeOver(decision RouteDecision, result Resolution, err error) bool {
+	unavailable, _ := llm.Unavailable(err)
+	return unavailable && result.Route == "home" && decision.Source != "dialogue"
+}
+
+func (e *Engine) observeHomeModel(err error) {
+	if err == nil {
+		e.homeModelDown.Store(false)
+	} else if unavailable, _ := llm.Unavailable(err); unavailable {
+		e.homeModelDown.Store(true)
+	}
+}
+
+// homeModelAnswers repeats a cheap request after a failure, so that a command
+// reaches the cloud before local progress starts and recovery is noticed.
+func (e *Engine) homeModelAnswers(ctx context.Context) bool {
+	if e.LLM == nil || !e.homeModelDown.Load() {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := e.LLM.Complete(ctx, []llm.Message{{Role: "user", Content: "Ответь одним словом: связь"}}, false)
+	e.observeHomeModel(err)
+	return !e.homeModelDown.Load()
 }
 func (e *Engine) ResolveDecision(ctx context.Context, text string, decision RouteDecision) (Resolution, error) {
 	route := decision.Route
@@ -193,6 +230,10 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 			answer, err = contextual.HandleDialogue(ctx, question, snapshot.Messages)
 		} else {
 			answer, err = e.Home.Handle(ctx, question)
+		}
+		e.observeHomeModel(err)
+		if cloudCanTakeOver(decision, result, err) && !e.dialogue().Clear(ctx, ticket) {
+			return result, context.Canceled
 		}
 		if !e.dialogue().Current(ctx, ticket) || (err == nil && !e.dialogue().CommitRoute(ctx, ticket, "home", question, answer, false)) {
 			return result, context.Canceled
@@ -319,6 +360,10 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 			decision.Route = "yandex"
 			decision.Source = "home_disabled"
 		}
+		if decision.Route == "home" && decision.Source != "dialogue" && !e.homeModelAnswers(ctx) {
+			decision.Route = "yandex"
+			decision.Source = "home_model_unavailable"
+		}
 		decision.ticket = ticket
 		decision.prepared = true
 	}()
@@ -371,7 +416,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	messages = append(messages, snapshot.Messages...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	answer, err := e.LLM.Complete(classCtx, messages, true)
+	e.observeHomeModel(err)
 	if err != nil {
+		slog.Warn("classifier_failed", "error", err)
 		return failed
 	}
 	var choice struct {

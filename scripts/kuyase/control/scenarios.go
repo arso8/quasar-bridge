@@ -77,7 +77,7 @@ func scenario(ctx context.Context, base, fixtures, name string) error {
 	case "home":
 		turns = []turn{{"home", "home", "Готово: Свет в кабинете.", false, counters{Voice: 1, LLM: 1, TTS: 1, HomeWrites: 1, HomeReads: 3}}, {"state", "home", "Свет в кабинете включён.", false, counters{Voice: 1, LLM: 1, TTS: 1, HomeReads: 2}}}
 	case "failure":
-		turns = []turn{{"failure", "failure", "Сейчас не получилось получить ответ локальной модели.", false, local}, {"llm", "failure", first.answer, false, local}}
+		turns = []turn{{"failure", "failure", "Нейросеть сейчас недоступна.", false, local}, {"llm", "failure", first.answer, false, local}}
 	default:
 		return fmt.Errorf("unknown scenario %q", name)
 	}

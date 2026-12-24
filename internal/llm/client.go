@@ -195,7 +195,7 @@ func (c *Client) chatCompletions(ctx context.Context, messages []Message, struct
 		// Some OpenAI-compatible gateways (e.g. Hermes Agent) report a failed provider call as
 		// HTTP 200 with finish_reason "error" and a diagnostic text in content; speaking that
 		// text would read an internal error message aloud.
-		return Message{}, errors.New("LLM backend reported an error")
+		return Message{}, &UnavailableError{Err: errors.New("LLM backend reported an error")}
 	}
 	m := result.Choices[0].Message
 	m.Role = "assistant"
@@ -253,16 +253,16 @@ func (c *Client) post(ctx context.Context, path string, request any) ([]byte, er
 	resp, err := hc.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("LLM transport: %w", ctx.Err())
+			return nil, unavailableUnlessCanceled(fmt.Errorf("LLM transport: %w", ctx.Err()))
 		}
-		return nil, errors.New("LLM transport failed")
+		return nil, &UnavailableError{Err: errors.New("LLM transport failed")}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		if c.API == "chatgpt" {
-			return nil, chatGPTHTTPError(resp)
+			return nil, unavailableStatus(resp.StatusCode, chatGPTHTTPError(resp))
 		}
-		return nil, llmHTTPError(resp)
+		return nil, unavailableStatus(resp.StatusCode, llmHTTPError(resp))
 	}
 	if c.API == "chatgpt" {
 		data, err := readResponseStream(resp.Body)
