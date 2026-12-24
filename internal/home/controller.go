@@ -426,6 +426,9 @@ func scopeRoomEntities(text string, entities []Entity) ([]Entity, bool) {
 			}
 			if len(runes) >= 6 {
 				runes = runes[:len(runes)-2]
+			} else if len(runes) == 5 && strings.ContainsRune("аяоеиыь", runes[4]) {
+				// Drop the case ending: "кухня" is said as "на кухне", "кухню".
+				runes = runes[:4]
 			}
 			stem := string(runes)
 			if strings.Contains(text, stem) && !slices.Contains(stems, stem) {

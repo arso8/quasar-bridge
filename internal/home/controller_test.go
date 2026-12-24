@@ -261,6 +261,23 @@ func TestRoomScopeKeepsGroupsAndSeparatelyNamedFixtures(t *testing.T) {
 	}
 }
 
+func TestRoomScopeMatchesInflectedShortRoomNames(t *testing.T) {
+	entities := []Entity{{ID: "fan.kitchen", Name: "Вентилятор", Area: "Кухня"}, {ID: "fan.office", Name: "Вентилятор", Area: "Кабинет"}, {ID: "fan.bedroom", Name: "Вентилятор", Area: "Спальня"}}
+	for text, want := range map[string][]string{
+		"Включи вентилятор на кухне":              {"fan.kitchen"},
+		"Проветри кухню":                          {"fan.kitchen"},
+		"Включи вентилятор в кабинете и на кухне": {"fan.kitchen", "fan.office"},
+	} {
+		var got []string
+		for _, e := range scopeEntities(text, entities) {
+			got = append(got, e.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: scope=%v want=%v", text, got, want)
+		}
+	}
+}
+
 func TestHomeDoesNotExposeStatusLEDsToRoomLighting(t *testing.T) {
 	fixture := &homeFixture{state: "on", notExposed: true}
 	c := Controller{Tools: fixture, Domains: []string{"light"}, Planner: plannerFunc(func(context.Context, []llm.Message, bool) (string, error) {
