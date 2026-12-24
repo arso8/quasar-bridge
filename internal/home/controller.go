@@ -130,17 +130,36 @@ func (c *Controller) HandleDialogue(ctx context.Context, text string, history []
 		return "", err
 	}
 	inventory := Controller{Tools: c.Tools, Planner: c.Planner, Domains: c.Domains}
+	var previous []string
 	if len(inventory.Domains) == 0 {
 		inventory.Domains = controlDomains(text)
-		for i := len(history) - 1; len(inventory.Domains) == 0 && i >= 0; i-- {
+		for i := len(history) - 1; len(inventory.Domains) == 0 && len(previous) == 0 && i >= 0; i-- {
 			if history[i].Role == "user" {
-				inventory.Domains = controlDomains(history[i].Content)
+				previous = controlDomains(history[i].Content)
 			}
 		}
 	}
 	entities, err := inventory.Entities(ctx)
 	if err != nil {
 		return "", err
+	}
+	// Keep the device type of the previous turn only for a phrase that names no
+	// device itself: "а в спальне?", but not "какие вытяжки ты видишь".
+	if len(previous) > 0 {
+		named := false
+		for _, e := range namedDevices(text, entities) {
+			if named, err = c.exposed(ctx, e.ID, true); err != nil {
+				return "", err
+			} else if named {
+				break
+			}
+		}
+		if !named {
+			entities = slices.DeleteFunc(entities, func(e Entity) bool {
+				domain, _, _ := strings.Cut(e.ID, ".")
+				return !slices.Contains(previous, domain)
+			})
+		}
 	}
 	scoped, roomSpecified := scopeRoomEntities(text, entities)
 	// Prefer a room in the current request; otherwise retain the latest user-specified room,
@@ -403,7 +422,7 @@ func controlDomains(text string) []string {
 	if strings.Contains(s, "кондиционер") || strings.Contains(s, "термостат") || strings.Contains(s, "обогрев") {
 		add("climate", "switch")
 	}
-	if strings.Contains(s, "вентилятор") {
+	if strings.Contains(s, "вентилятор") || strings.Contains(s, "вытяж") {
 		add("fan", "switch")
 	}
 	if strings.Contains(s, "пылесос") {
@@ -425,6 +444,51 @@ func scopeEntities(text string, entities []Entity) []Entity {
 	return scoped
 }
 
+func letterWords(text string) []string {
+	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) })
+}
+
+// wordStem drops a Russian case ending; words too short to compare give "".
+func wordStem(word string) string {
+	runes := []rune(word)
+	switch {
+	case len(runes) < 3:
+		return ""
+	case len(runes) >= 6:
+		runes = runes[:len(runes)-2]
+	case len(runes) == 5 && strings.ContainsRune("аяоеиыь", runes[4]):
+		// "кухня" is said as "на кухне", "кухню".
+		runes = runes[:4]
+	}
+	return string(runes)
+}
+
+// namedDevices returns the devices whose name shares a word with text, ignoring
+// words that also name a room.
+func namedDevices(text string, entities []Entity) []Entity {
+	rooms := map[string]bool{"": true}
+	for _, e := range entities {
+		for _, word := range letterWords(e.Area) {
+			rooms[wordStem(word)] = true
+		}
+	}
+	spoken := letterWords(text)
+	var out []Entity
+	for _, e := range entities {
+		if slices.ContainsFunc(letterWords(e.Name+" "+strings.Join(e.Aliases, " ")), func(name string) bool {
+			stem := wordStem(name)
+			return !rooms[stem] && !strings.HasPrefix(stem, "включ") && !strings.HasPrefix(stem, "выключ") &&
+				slices.ContainsFunc(spoken, func(word string) bool {
+					// Three letters are too few to allow an ending: "бра", but not "брат".
+					return word == stem || len([]rune(stem)) > 3 && strings.HasPrefix(word, stem)
+				})
+		}) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func scopeRoomEntities(text string, entities []Entity) ([]Entity, bool) {
 	text = strings.ToLower(text)
 	// A whole-home answer explicitly replaces the room from the previous turn.
@@ -436,21 +500,14 @@ func scopeRoomEntities(text string, entities []Entity) ([]Entity, bool) {
 	text, _, except := strings.Cut(text, "кроме")
 	var stems []string
 	for _, e := range entities {
-		for _, word := range strings.FieldsFunc(strings.ToLower(e.Area), func(r rune) bool { return !unicode.IsLetter(r) }) {
+		for _, word := range letterWords(e.Area) {
 			if word == "этаж" || word == "floor" {
 				continue
 			}
-			runes := []rune(word)
-			if len(runes) < 3 {
+			stem := wordStem(word)
+			if stem == "" {
 				continue
 			}
-			if len(runes) >= 6 {
-				runes = runes[:len(runes)-2]
-			} else if len(runes) == 5 && strings.ContainsRune("аяоеиыь", runes[4]) {
-				// Drop the case ending: "кухня" is said as "на кухне", "кухню".
-				runes = runes[:4]
-			}
-			stem := string(runes)
 			if strings.Contains(text, stem) && !slices.Contains(stems, stem) {
 				stems = append(stems, stem)
 			}

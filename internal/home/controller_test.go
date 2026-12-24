@@ -552,3 +552,50 @@ func TestModelSeesCurrentLevels(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviousDeviceTypeYieldsToANamedDevice(t *testing.T) {
+	for text, want := range map[string]string{
+		"Какие вытяжки ты видишь?":   "fan.hood",
+		"Какая яркость у блинчиков?": "light.disc",
+		"А бра?":              "light.wall",
+		"А в спальне?":        "cover.blind",
+		"А теперь наполовину": "cover.blind",
+		"На максимум":         "cover.blind",
+	} {
+		var inventory string
+		c := Controller{Tools: toolFunc(func(_ context.Context, name string, args map[string]any) (jsontext.Value, error) {
+			switch name {
+			case "ha_get_skill_guide":
+				return jsontext.Value(`{"success":true}`), nil
+			case "ha_search":
+				var out []Entity
+				for _, e := range []Entity{
+					{ID: "fan.hood", Name: "Вытяжка", State: "off", Area: "Кухня"}, {ID: "cover.blind", Name: "Штора спальня", State: "open", Area: "Спальня"},
+					{ID: "light.disc", Name: "Блинчики", State: "on", Area: "Спальня"}, {ID: "light.wall", Name: "Бра", State: "on", Area: "Спальня"},
+					{ID: "light.hidden", Name: "Максимум", State: "on"},
+				} {
+					if strings.HasPrefix(e.ID, args["domain_filter"].(string)+".") {
+						out = append(out, e)
+					}
+				}
+				return json.Marshal(map[string]any{"entities": out})
+			case "ha_get_entity_exposure":
+				return json.Marshal(map[string]any{"exposed_to": map[string]any{"conversation": args["entity_id"] != "light.hidden"}})
+			case "ha_get_state":
+				return jsontext.Value(`{"data":{"states":{}}}`), nil
+			default:
+				t.Fatalf("unexpected tool %q", name)
+				return nil, nil
+			}
+		}), Planner: plannerFunc(func(_ context.Context, messages []llm.Message, _ bool) (string, error) {
+			inventory = messages[len(messages)-1].Content
+			return `{"answer":"Хорошо.","actions":[]}`, nil
+		})}
+		if _, err := c.HandleDialogue(t.Context(), text, []llm.Message{{Role: "user", Content: "Открой штору"}, {Role: "assistant", Content: "Готово."}}); err != nil {
+			t.Fatal(text, err)
+		}
+		if !strings.Contains(inventory, want) || want == "cover.blind" && strings.Contains(inventory, "light.") {
+			t.Errorf("%q: inventory: %s", text, inventory)
+		}
+	}
+}
